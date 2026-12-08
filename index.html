@@ -1780,7 +1780,13 @@ function makeChild(c){
 }
 function releaseChild(c){
   if(c.ownerChild&&'ownStatus' in c){c.status=c.ownStatus;c.history=c.ownHistory||[];}
+  restoreOwnName(c);
   delete c.ownerChild;delete c.ownStatus;delete c.ownHistory;
+}
+// 子番号の名前は消す（報告書は親の名前だけ）。元の名前は ownName に残し、外した時に戻す
+function restoreOwnName(c){
+  if('ownName' in c){if(!c.name)c.name=c.ownName;delete c.ownName;}
+  if('ownTenure' in c){if(!c.tenure)c.tenure=c.ownTenure;delete c.ownTenure;}
 }
 // 親のステータス・履歴を子へ写す。変更があれば true
 function syncChildren(p){
@@ -1791,6 +1797,8 @@ function syncChildren(p){
     if(!c.ownerChild){makeChild(c);changed=true;}
     if(c.status!==p.status){c.status=p.status;changed=true;}
     if(stableStr(c.history||[])!==hj){c.history=JSON.parse(hj);changed=true;}
+    if(c.name){if(!('ownName' in c))c.ownName=c.name;c.name='';changed=true;}
+    if(c.tenure){if(!('ownTenure' in c))c.ownTenure=c.tenure;c.tenure='';changed=true;}
   });
   return changed;
 }
@@ -1803,7 +1811,7 @@ function normalizeOwnerGroups(){
     const ms=groupMembers(v);
     if(ms.length<2){ms.forEach(m=>{releaseChild(m);delete m.ownerGroup;});changed=true;return;}
     const p=ownerParent(v);
-    if(p.ownerChild){delete p.ownerChild;delete p.ownStatus;delete p.ownHistory;changed=true;}
+    if(p.ownerChild){restoreOwnName(p);delete p.ownerChild;delete p.ownStatus;delete p.ownHistory;changed=true;}
     if(syncChildren(p))changed=true;
   });
   return changed;
@@ -1849,7 +1857,7 @@ function linkOwnerChecked(){
     moving.forEach(m=>{m.ownerGroup=g;makeChild(m);});
   });
   v.ownerGroup=g;
-  delete v.ownerChild;delete v.ownStatus;delete v.ownHistory;
+  restoreOwnName(v);delete v.ownerChild;delete v.ownStatus;delete v.ownHistory;
   syncChildren(v);
   renderOwnerGroup(v);render();scheduleAutoSave();
   showToast('No.'+groupNumbers(v)+' を同一所有者としてまとめました（子番号は親と同じステータス）');
@@ -2019,7 +2027,7 @@ function buildGroupedRows(asOf){
     const rep=(p&&rows[members.indexOf(p)])||rows.filter(r=>r.rule).sort((a,b)=>lastDate(b).localeCompare(lastDate(a)))[0]||rows[0];
     out.push({...rep,
       no:rows.map(r=>r.no).join('・'),
-      name:uniqJoin(rows.map(r=>r.name),'・'),
+      name:p?rows[members.indexOf(p)].name:uniqJoin(rows.map(r=>r.name),'・'), // 名前は親だけ
       address:uniqJoin(rows.map(r=>r.address),'\n'),
       contact:uniqJoin(rows.map(r=>r.contact),'\n'),
       merged:true});
