@@ -180,6 +180,15 @@ textarea.form-input{resize:none;min-height:70px}
 .detail-foot{display:flex;gap:6px;align-items:center;margin-top:4px;flex-wrap:wrap}
 .owner-current{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px;font-size:13px}
 .owner-current:empty{display:none}
+.owner-hint{font-size:12px;color:var(--text2);margin:2px 0 6px;line-height:1.5}
+.owner-cands{max-height:220px;overflow-y:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--border,#ddd);border-radius:8px;margin:6px 0}
+.owner-cands label{display:flex;align-items:center;gap:8px;padding:9px 10px;border-bottom:1px solid #eee;font-size:14px;cursor:pointer}
+.owner-cands label:last-child{border-bottom:none}
+.owner-cands input{width:20px;height:20px;flex:none}
+.owner-cands .oc-sub{color:var(--text3);font-size:12px}
+.owner-cands .oc-empty{padding:10px;color:var(--text3);font-size:13px}
+.owner-link-btn{width:100%;padding:10px;font-size:14px}
+.owner-chip.parent{background:#ffe0b2;border-color:#e69a3c}
 .owner-chip{display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:16px;background:#fff3e0;border:1px solid #f5c58a;color:#8a4b08;font-weight:600;font-size:12px}
 .owner-chip button{border:none;background:none;color:#8a4b08;font-size:14px;cursor:pointer;padding:0 0 0 2px;line-height:1}
 .owner-tag{display:inline-block;font-size:10px;font-weight:600;padding:1px 6px;border-radius:6px;margin-left:4px;vertical-align:1px;background:#fff3e0;color:#8a4b08}
@@ -433,9 +442,12 @@ table.report tr.warn td{background:#fff8e6}
         <details class="fold" id="d-owner-box">
           <summary id="d-owner-sum">🔗 同一所有者（報告書で1行にまとめる）</summary>
           <div id="d-owner-group" class="owner-current"></div>
-          <select class="form-input" id="d-owner-select" onchange="linkOwner(this.value);this.value=''">
-            <option value="">＋ 同じ所有者の番号を選ぶ…</option>
-          </select>
+          <div id="d-owner-add">
+            <div class="owner-hint">この番号を<b>親</b>にして、同じ所有者の番号（子）を選んでください。子番号は親と同じステータスになり、子番号の編集画面は開かなくなります。</div>
+            <input type="text" class="form-input" id="d-owner-search" placeholder="🔍 番号・名前・住所で絞り込み" oninput="renderOwnerCands()">
+            <div id="d-owner-cands" class="owner-cands"></div>
+            <button class="mini-btn owner-link-btn" type="button" onclick="linkOwnerChecked()">🔗 チェックした番号を子番号としてまとめる</button>
+          </div>
         </details>
         <details class="fold" id="d-history-box">
           <summary id="d-history-sum">🕘 訪問履歴</summary>
@@ -1521,7 +1533,7 @@ function renderList(){
         <div style="font-size:10px;font-weight:600;color:var(--text2);margin-top:1px">No.${num}</div>
       </div>
       <div class="item-info">
-        <div class="item-name">${esc(displayName(v))}${v.ownerGroup&&groupMembers(v).length>1?`<span class="owner-tag">🔗 ${groupNumbers(v)}</span>`:''}</div>
+        <div class="item-name">${esc(displayName(v))}${v.ownerGroup&&groupMembers(v).length>1?`<span class="owner-tag">🔗 ${isOwnerChild(v)?'子→No.'+visitNo(ownerParent(v)):'親 '+groupNumbers(v)}</span>`:''}</div>
         <div class="item-sub">${esc(v.address||'住所未設定')}${last?' · '+fmtDT(last.date,last.time):''}</div>
         ${v.contactName?`<div class="item-contact-row" style="margin-top:4px">👤 ${esc(v.contactName)}</div>`:''}
         ${v.contactPhone?`<div class="item-contact-row" style="margin-top:2px">📞 <a href="tel:${esc(v.contactPhone)}" onclick="event.stopPropagation()">${esc(v.contactPhone)}</a></div>`:''}
@@ -1560,7 +1572,11 @@ function renderStats(){
   document.getElementById('progress-bar').style.width=(t?Math.round(done/t*100):0)+'%';
   document.getElementById('header-sub').textContent=`訪問先: ${t}件 / 訪問済: ${done}件`;
 }
-function render(){renderList();renderStats();renderPins();}
+function render(){
+  // 同一所有者：子番号を親と同じステータスにそろえる
+  if(normalizeOwnerGroups())scheduleAutoSave();
+  renderList();renderStats();renderPins();
+}
 
 function moveVisit(id,direction){
   const index=visits.findIndex(v=>v.id===id);
@@ -1659,6 +1675,12 @@ function clearAddrPrefix(inputId,toolsId){
 function openDetail(id){
   const v=visits.find(x=>x.id===id);
   if(!v)return;
+  // 同一所有者の子番号は編集しない（親番号で入力する）
+  if(isOwnerChild(v)){
+    const p=ownerParent(v);
+    showToast(`No.${visitNo(v)} は No.${visitNo(p)}（親）にまとめています。No.${visitNo(p)} で入力してください`);
+    return;
+  }
   editingId=id;pendingStatus=null;
   if(!v.history)v.history=[];
   document.getElementById('d-name').value=v.name;
@@ -1725,12 +1747,57 @@ function updateStatusBtns(s){
 }
 function selStatus(s){pendingStatus=s;updateStatusBtns(s);}
 // ===== 同一所有者のまとめ（番号は変えず、報告書で「8・55」のように1行にする） =====
+// 親番号：まとめを作った番号（ownerChild が付いていない番号）。子番号：ownerChild:true。
+// 子番号は親と同じステータス・訪問履歴になる。子の元の内容は ownStatus/ownHistory に退避し、外した時に戻す。
 function groupMembers(v){
   if(!v||!v.ownerGroup)return v?[v]:[];
   return visits.filter(x=>x.ownerGroup===v.ownerGroup);
 }
 function visitNo(v){return visits.indexOf(v)+1;}
 function groupNumbers(v){return groupMembers(v).map(visitNo).sort((a,b)=>a-b).join('・');}
+function ownerParent(v){
+  const ms=groupMembers(v);if(ms.length<2)return null;
+  const sorted=ms.slice().sort((a,b)=>visitNo(a)-visitNo(b));
+  return sorted.find(m=>!m.ownerChild)||sorted[0];
+}
+function isOwnerChild(v){const p=ownerParent(v);return !!p&&p.id!==v.id;}
+function makeChild(c){
+  if(!c.ownerChild){
+    c.ownerChild=true;
+    c.ownStatus=c.status||'unvisited';
+    c.ownHistory=JSON.parse(JSON.stringify(c.history||[]));
+  }
+}
+function releaseChild(c){
+  if(c.ownerChild&&'ownStatus' in c){c.status=c.ownStatus;c.history=c.ownHistory||[];}
+  delete c.ownerChild;delete c.ownStatus;delete c.ownHistory;
+}
+// 親のステータス・履歴を子へ写す。変更があれば true
+function syncChildren(p){
+  let changed=false;
+  const hj=JSON.stringify(p.history||[]);
+  groupMembers(p).forEach(c=>{
+    if(c===p)return;
+    if(!c.ownerChild){makeChild(c);changed=true;}
+    if(c.status!==p.status){c.status=p.status;changed=true;}
+    if(JSON.stringify(c.history||[])!==hj){c.history=JSON.parse(hj);changed=true;}
+  });
+  return changed;
+}
+// 全グループを点検（以前の形式のまとめ・親の削除などを整える）
+function normalizeOwnerGroups(){
+  let changed=false;const seen=new Set();
+  visits.forEach(v=>{
+    if(!v.ownerGroup||seen.has(v.ownerGroup))return;
+    seen.add(v.ownerGroup);
+    const ms=groupMembers(v);
+    if(ms.length<2){ms.forEach(m=>{releaseChild(m);delete m.ownerGroup;});changed=true;return;}
+    const p=ownerParent(v);
+    if(p.ownerChild){delete p.ownerChild;delete p.ownStatus;delete p.ownHistory;changed=true;}
+    if(syncChildren(p))changed=true;
+  });
+  return changed;
+}
 function renderOwnerGroup(v){
   const box=document.getElementById('d-owner-group');
   const members=groupMembers(v);
@@ -1738,36 +1805,62 @@ function renderOwnerGroup(v){
   if(members.length>1){
     box.innerHTML=`<span style="color:var(--text2)">報告書では「${groupNumbers(v)}」で1行：</span>`+
       members.slice().sort((a,b)=>visitNo(a)-visitNo(b)).map(m=>
-        `<span class="owner-chip">No.${visitNo(m)} ${esc(displayName(m))}${m.id===v.id?'':`<button title="まとめから外す" onclick="unlinkOwner(${m.id})">×</button>`}</span>`).join('')+
-      `<button class="mini-btn" onclick="unlinkOwner(${v.id})">この番号をまとめから外す</button>`;
+        m.id===v.id?`<span class="owner-chip parent">親 No.${visitNo(m)} ${esc(displayName(m))}</span>`
+        :`<span class="owner-chip">子 No.${visitNo(m)} ${esc(displayName(m))}<button title="まとめから外す" onclick="unlinkOwner(${m.id})">×</button></span>`).join('')+
+      `<button class="mini-btn" onclick="dissolveOwner()">まとめを全部解除</button>`;
   }else box.innerHTML='';
-  const sel=document.getElementById('d-owner-select');
-  const memberIds=new Set(members.map(m=>m.id));
-  sel.innerHTML='<option value="">＋ 同じ所有者の番号を選ぶ…</option>'+
-    visits.filter(x=>!memberIds.has(x.id)).map(x=>`<option value="${x.id}">No.${visitNo(x)}　${esc(displayName(x))}${x.address?'（'+esc(x.address)+'）':''}</option>`).join('');
+  document.getElementById('d-owner-search').value='';
+  renderOwnerCands();
 }
-function linkOwner(otherId){
-  if(!otherId)return;
-  const v=visits.find(x=>x.id===editingId);
-  const o=visits.find(x=>String(x.id)===String(otherId));
-  if(!v||!o)return;
-  // どちらかが既にまとまっていればそのグループに合流（両方なら1つに統合）
-  const g=v.ownerGroup||o.ownerGroup||('g'+Date.now().toString(36)+Math.random().toString(36).slice(2,5));
-  [v.ownerGroup,o.ownerGroup].filter(x=>x&&x!==g).forEach(old=>visits.forEach(x=>{if(x.ownerGroup===old)x.ownerGroup=g;}));
-  v.ownerGroup=g;o.ownerGroup=g;
+function renderOwnerCands(){
+  const v=visits.find(x=>x.id===editingId);if(!v)return;
+  const el=document.getElementById('d-owner-cands');
+  const checked=new Set([...el.querySelectorAll('input:checked')].map(i=>i.value));
+  const q=document.getElementById('d-owner-search').value.trim();
+  const memberIds=new Set(groupMembers(v).map(m=>m.id));
+  const list=visits.filter(x=>!memberIds.has(x.id)).filter(x=>{
+    if(!q)return true;
+    return String(visitNo(x))===q||(displayName(x)+' '+(x.address||'')).includes(q);
+  });
+  el.innerHTML=list.length?list.map(x=>{
+    const other=x.ownerGroup&&groupMembers(x).length>1?` <span class="owner-tag">🔗 ${groupNumbers(x)}</span>`:'';
+    return `<label><input type="checkbox" value="${x.id}"${checked.has(String(x.id))?' checked':''}><span><b>No.${visitNo(x)}</b>　${esc(displayName(x))}${other}${x.address?`<br><span class="oc-sub">${esc(x.address)}</span>`:''}</span></label>`;
+  }).join(''):'<div class="oc-empty">該当する番号がありません</div>';
+}
+function linkOwnerChecked(){
+  const v=visits.find(x=>x.id===editingId);if(!v)return;
+  const ids=[...document.querySelectorAll('#d-owner-cands input:checked')].map(i=>i.value);
+  if(!ids.length){showToast('まとめる番号にチェックを入れてください');return;}
+  const g=v.ownerGroup||('g'+Date.now().toString(36)+Math.random().toString(36).slice(2,5));
+  ids.forEach(id=>{
+    const o=visits.find(x=>String(x.id)===id);if(!o)return;
+    // 別のまとめに入っていた番号は、そのまとめごと子番号として合流
+    const moving=o.ownerGroup&&o.ownerGroup!==g?groupMembers(o):[o];
+    moving.forEach(m=>{m.ownerGroup=g;makeChild(m);});
+  });
+  v.ownerGroup=g;
+  delete v.ownerChild;delete v.ownStatus;delete v.ownHistory;
+  syncChildren(v);
   renderOwnerGroup(v);render();scheduleAutoSave();
-  showToast('No.'+groupNumbers(v)+' を同一所有者としてまとめました');
+  showToast('No.'+groupNumbers(v)+' を同一所有者としてまとめました（子番号は親と同じステータス）');
 }
 function unlinkOwner(id){
   const m=visits.find(x=>x.id===id);if(!m||!m.ownerGroup)return;
   const g=m.ownerGroup;
-  delete m.ownerGroup;
+  releaseChild(m);delete m.ownerGroup;
   const rest=visits.filter(x=>x.ownerGroup===g);
-  if(rest.length===1)delete rest[0].ownerGroup; // 1件だけ残ったらまとめ自体を解除
+  if(rest.length===1){releaseChild(rest[0]);delete rest[0].ownerGroup;} // 1件だけ残ったらまとめ自体を解除
   const v=visits.find(x=>x.id===editingId);
   if(v)renderOwnerGroup(v);
   render();scheduleAutoSave();
-  showToast('まとめから外しました');
+  showToast('No.'+visitNo(m)+' をまとめから外しました（元のステータスに戻しました）');
+}
+function dissolveOwner(){
+  const v=visits.find(x=>x.id===editingId);if(!v||!v.ownerGroup)return;
+  if(!confirm('No.'+groupNumbers(v)+' のまとめを全部解除しますか？\n子番号は元のステータスに戻ります。'))return;
+  groupMembers(v).forEach(m=>{releaseChild(m);delete m.ownerGroup;});
+  renderOwnerGroup(v);render();scheduleAutoSave();
+  showToast('まとめを解除しました');
 }
 
 function saveDetail(){
@@ -1798,7 +1891,10 @@ function saveDetail(){
   showToast('保存しました');
 }
 function deleteVisit(){
-  if(!confirm('このピンを削除しますか？'))return;
+  const dv=visits.find(x=>x.id===editingId);
+  const grouped=dv&&groupMembers(dv).length>1;
+  if(!confirm(grouped?'このピンを削除しますか？\n（同一所有者のまとめは解除され、子番号は元のステータスに戻ります）':'このピンを削除しますか？'))return;
+  if(grouped)groupMembers(dv).forEach(m=>{releaseChild(m);delete m.ownerGroup;});
   visits=visits.filter(v=>v.id!==editingId);
   closeModal('detail-modal');
   render();
@@ -1909,7 +2005,8 @@ function buildGroupedRows(asOf){
     if(rows.length===1){out.push(rows[0]);return;}
     // 代表行：ルールに当てはまる行のうち日付が一番新しいもの（無ければ先頭の番号）
     const lastDate=r=>(r.dateList||[]).slice(-1)[0]||'';
-    const rep=rows.filter(r=>r.rule).sort((a,b)=>lastDate(b).localeCompare(lastDate(a)))[0]||rows[0];
+    const p=ownerParent(v);
+    const rep=(p&&rows[members.indexOf(p)])||rows.filter(r=>r.rule).sort((a,b)=>lastDate(b).localeCompare(lastDate(a)))[0]||rows[0];
     out.push({...rep,
       no:rows.map(r=>r.no).join('・'),
       name:uniqJoin(rows.map(r=>r.name),'・'),
