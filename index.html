@@ -145,6 +145,9 @@ textarea.form-input{resize:none;min-height:70px}
 .seg{display:flex;gap:6px}
 .seg-btn{flex:1;padding:10px 6px;border-radius:var(--radius);border:1.5px solid var(--border2);background:transparent;color:var(--text2);font-size:14px;font-weight:600;cursor:pointer;font-family:inherit}
 .seg-btn.on{background:var(--purple-light);border-color:var(--purple);color:var(--purple-text)}
+.addr-tools{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.addr-chip{padding:6px 10px;border-radius:16px;border:1px solid var(--border2);background:var(--bg2);font-size:12px;color:var(--text2);cursor:pointer;font-family:inherit;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.addr-chip.main{background:var(--purple-light);border-color:#c5bef8;color:var(--purple-text);font-weight:600}
 .save-btn{width:100%;padding:14px;background:var(--purple);color:#fff;border:none;border-radius:var(--radius);font-size:15px;font-weight:600;cursor:pointer;font-family:inherit;margin-top:6px}
 .save-btn.danger{background:#E24B4A;margin-top:8px}
 .save-btn.gray{background:var(--bg2);color:var(--text2);border:1px solid var(--border2);margin-top:8px}
@@ -341,7 +344,8 @@ table.report tr.warn td{background:#fff8e6}
     </div>
     <div class="form-group" style="margin-bottom:12px">
       <label class="form-label">住所</label>
-      <input type="text" class="form-input" id="d-address" placeholder="住所">
+      <input type="text" class="form-input" id="d-address" placeholder="住所" onfocus="caretToEnd(this)">
+      <div class="addr-tools" id="d-addr-tools"></div>
     </div>
     <div id="d-warning" class="warning-box hidden"></div>
     <div class="form-group">
@@ -418,7 +422,8 @@ table.report tr.warn td{background:#fff8e6}
     </div>
     <div class="form-group">
       <label class="form-label">住所</label>
-      <input type="text" class="form-input" id="add-address" placeholder="例：流山市○○1-2-3">
+      <input type="text" class="form-input" id="add-address" placeholder="例：流山市○○1-2-3" onfocus="caretToEnd(this)">
+      <div class="addr-tools" id="add-addr-tools"></div>
     </div>
     <button class="save-btn" onclick="confirmAdd()">登録する</button>
     <button class="save-btn gray" onclick="cancelAdd()">キャンセル</button>
@@ -549,6 +554,7 @@ let visits=[];
 let nextId=1;
 let projects=[];            // [{id,name,createdAt,legacy?}]
 let projectReporter='';     // 報告書の「説明者」（物件ごと）
+let projectAddrPrefix='';   // 共通住所（物件ごと）
 let currentProjectId=null;
 let currentFilter='all';
 let editingId=null;
@@ -614,7 +620,7 @@ function indexDoc(){return window._fs.doc(window._fs.db,'data','projectIndex');}
 
 function saveToFirestore(){
   if(!fsReady()||!currentProjectId)return Promise.resolve();
-  const payload=JSON.parse(JSON.stringify({visits,nextId,reporter:projectReporter||'',updatedAt:Date.now()}));
+  const payload=JSON.parse(JSON.stringify({visits,nextId,reporter:projectReporter||'',addrPrefix:projectAddrPrefix||'',updatedAt:Date.now()}));
   const p=window._fs.setDoc(projDoc(currentProjectId),payload);
   p.then(showAutosave).catch(e=>{console.error('Firestore save error',e);showToast('クラウド保存に失敗しました');});
   return p;
@@ -640,13 +646,14 @@ function subscribeProject(pid){
     if(snap.metadata.hasPendingWrites)return; // 自分の書き込みのエコーは無視
     if(!snap.exists()){
       if(snap.metadata.fromCache)return;
-      visits=[];nextId=1;projectReporter='';render();firstProjectSnap=false;return;
+      visits=[];nextId=1;projectReporter='';projectAddrPrefix='';render();firstProjectSnap=false;return;
     }
     const data=snap.data();
     if(!data||!Array.isArray(data.visits))return;
     visits=data.visits;
     nextId=data.nextId||(Math.max(0,...visits.map(v=>v.id||0))+1);
     projectReporter=data.reporter||'';
+    projectAddrPrefix=data.addrPrefix||'';
     const ri=document.getElementById('report-reporter');
     if(ri&&document.activeElement!==ri)ri.value=projectReporter;
     render();
@@ -710,7 +717,7 @@ async function switchProject(pid,silent){
   flushSave();
   currentProjectId=pid;
   lsSet('kinrin_currentProject',pid);
-  visits=[];nextId=1;editingId=null;projectReporter='';
+  visits=[];nextId=1;editingId=null;projectReporter='';projectAddrPrefix='';
   ['detail-modal','add-modal'].forEach(closeModal);
   renderProjectHeader();
   renderProjectList();
@@ -1374,7 +1381,9 @@ function getTenure(groupId){
 function openAddModal(fromMap){
   if(!fromMap){pendingPinX=null;pendingPinY=null;}
   document.getElementById('add-name').value='';
-  document.getElementById('add-address').value='';
+  // 共通住所が設定されていれば最初から入れておく
+  document.getElementById('add-address').value=projectAddrPrefix||'';
+  renderAddrTools('add-address','add-addr-tools');
   selTenure('add-tenure','');
   document.getElementById('add-modal').classList.remove('hidden');
 }
@@ -1388,10 +1397,59 @@ function confirmAdd(){
   const displayNm=name||('No.'+nextId);
   visits.push({id:nextId++,name:displayNm,tenure:getTenure('add-tenure'),address:addr,status:'unvisited',memo:'',history:[],pinX:px,pinY:py});
   pendingPinX=null;pendingPinY=null;
+  if(addr)lsSet('kinrin_lastAddr_'+currentProjectId,addr);
   closeModal('add-modal');
   render();
   scheduleAutoSave();
   showToast('登録しました');
+}
+
+// ===== 共通住所（同じ町内を回るとき、住所の途中までを自動入力） =====
+// 末尾の番号（例: 1-2-3 の「3」、3番5号 の「5号」）だけを取り除く
+function addrStem(a){
+  a=String(a||'').trim();
+  const s=a.replace(/[0-9０-９]+(号|番地?)?$/,'');
+  return s!==a?s:'';
+}
+function lastAddress(){
+  const saved=lsGet('kinrin_lastAddr_'+currentProjectId);
+  if(saved)return saved;
+  for(let i=visits.length-1;i>=0;i--)if(visits[i].address)return visits[i].address;
+  return '';
+}
+function caretToEnd(el){
+  setTimeout(()=>{try{const n=el.value.length;el.setSelectionRange(n,n);}catch(e){}},0);
+}
+function setAddrField(inputId,val,toolsId){
+  const el=document.getElementById(inputId);
+  el.value=val;
+  renderAddrTools(inputId,toolsId);
+  el.focus();caretToEnd(el);
+}
+function renderAddrTools(inputId,toolsId){
+  const box=document.getElementById(toolsId);
+  if(!box)return;
+  const chips=[];
+  if(projectAddrPrefix)chips.push(`<button type="button" class="addr-chip main" onclick="setAddrField('${inputId}',projectAddrPrefix,'${toolsId}')">📌 ${esc(projectAddrPrefix)}</button>`);
+  const stem=addrStem(lastAddress());
+  if(stem&&stem!==projectAddrPrefix)chips.push(`<button type="button" class="addr-chip" onclick="setAddrField('${inputId}',addrStem(lastAddress()),'${toolsId}')">↩ 前回: ${esc(stem)}</button>`);
+  chips.push(`<button type="button" class="addr-chip" onclick="saveAddrPrefix('${inputId}','${toolsId}')">📌 今の入力を共通住所にする</button>`);
+  if(projectAddrPrefix)chips.push(`<button type="button" class="addr-chip" onclick="clearAddrPrefix('${inputId}','${toolsId}')">共通住所を解除</button>`);
+  box.innerHTML=chips.join('');
+}
+function saveAddrPrefix(inputId,toolsId){
+  const v=document.getElementById(inputId).value.trim();
+  if(!v){showToast('住所を途中まで入力してから押してください');return;}
+  projectAddrPrefix=v;
+  scheduleAutoSave();
+  renderAddrTools(inputId,toolsId);
+  showToast('共通住所に設定しました：'+v);
+}
+function clearAddrPrefix(inputId,toolsId){
+  projectAddrPrefix='';
+  scheduleAutoSave();
+  renderAddrTools(inputId,toolsId);
+  showToast('共通住所を解除しました');
 }
 function openDetail(id){
   const v=visits.find(x=>x.id===id);
@@ -1400,7 +1458,9 @@ function openDetail(id){
   if(!v.history)v.history=[];
   document.getElementById('d-name').value=v.name;
   selTenure('d-tenure',v.tenure||'');
-  document.getElementById('d-address').value=v.address||'';
+  // 住所が空なら共通住所を入れておく
+  document.getElementById('d-address').value=v.address||projectAddrPrefix||'';
+  renderAddrTools('d-address','d-addr-tools');
   document.getElementById('d-date').value=nowDate();
   document.getElementById('d-time').value=nowTime();
   document.getElementById('d-memo').value=v.memo||'';
