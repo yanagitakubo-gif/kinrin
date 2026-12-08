@@ -1,5 +1,5 @@
 // 版を上げるたびにこの番号を変える
-const CACHE_NAME = 'kinrin-v23';
+const CACHE_NAME = 'kinrin-v24';
 const LOCAL_ASSETS = ['./', './index.html', './manifest.json', './icon.svg', './report-template.xlsx'];
 const CDN_HOSTS = ['cdnjs.cloudflare.com', 'www.gstatic.com'];
 
