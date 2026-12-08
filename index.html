@@ -34,6 +34,10 @@ button,select,input,textarea{touch-action:manipulation}
 .header-title{font-size:16px;font-weight:600;color:var(--text);white-space:nowrap}
 .header-sub{font-size:11px;color:var(--text2);margin-top:1px}
 .header-btns{display:flex;gap:6px;flex-shrink:0}
+.sync-status{font-size:11px;font-weight:600;border-radius:8px;padding:0 6px;margin-left:4px}
+.sync-status:empty{display:none}
+.sync-status.off{background:#fef3c7;color:#92400e}
+.sync-status.busy{background:var(--blue-light);color:var(--blue)}
 .hbtn{display:flex;align-items:center;gap:4px;padding:6px 10px;border-radius:8px;font-size:12px;font-weight:600;border:1px solid var(--border2);background:var(--bg);color:var(--text2);cursor:pointer;white-space:nowrap;font-family:inherit}
 .hbtn.primary{background:var(--purple-light);border-color:var(--purple);color:var(--purple-text)}
 .project-switch{display:flex;align-items:center;gap:6px;min-width:0;cursor:pointer;background:var(--purple-light);border:1px solid #c5bef8;border-radius:8px;padding:5px 10px;max-width:100%}
@@ -233,7 +237,7 @@ table.report tr.warn td{background:#fff8e6}
     <div class="project-switch" onclick="openProjectModal()">
       <span>🏢</span><span class="pname" id="project-name">読み込み中…</span><span class="caret">▼</span>
     </div>
-    <div class="header-sub" id="header-sub">訪問先: 0件</div>
+    <div class="header-sub"><span id="header-sub">訪問先: 0件</span> <span id="sync-status" class="sync-status"></span></div>
   </div>
   <div class="header-btns">
     <button class="hbtn primary" onclick="openReportModal()">📝 報告書</button>
@@ -531,7 +535,7 @@ table.report tr.warn td{background:#fff8e6}
 
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import {getFirestore,doc,setDoc,getDoc,deleteDoc,onSnapshot} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import {initializeFirestore,getFirestore,persistentLocalCache,persistentMultipleTabManager,doc,setDoc,getDoc,deleteDoc,deleteField,onSnapshot,waitForPendingWrites} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
 const firebaseConfig={
   apiKey:"AIzaSyCx4YmznOMMrQFrkVk0zshBcdqXDMlvfpE",
@@ -542,7 +546,11 @@ const firebaseConfig={
   appId:"1:1017305380029:web:baa478bf8984af825c33d4"
 };
 const fbApp=initializeApp(firebaseConfig);
-window._fs={db:getFirestore(fbApp),doc,setDoc,getDoc,deleteDoc,onSnapshot};
+// データをiPad内にも保存（オフラインでも表示・入力でき、電波が戻ると自動送信）
+let fsdb;
+try{fsdb=initializeFirestore(fbApp,{localCache:persistentLocalCache({tabManager:persistentMultipleTabManager()})});}
+catch(e){console.warn('offline cache unavailable',e);fsdb=getFirestore(fbApp);}
+window._fs={db:fsdb,doc,setDoc,getDoc,deleteDoc,deleteField,onSnapshot,waitForPendingWrites};
 window._firebaseReady=true;
 window.dispatchEvent(new Event('firebaseReady'));
 </script>
@@ -601,6 +609,12 @@ function fmtJP(d){
   return `${m[1]}年${+m[2]}月${+m[3]}日`;
 }
 function newId(){return 'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);}
+// 訪問先ID：複数のiPadで同時に登録しても重ならない番号（時刻＋乱数）
+function genVisitId(){
+  let id;
+  do{id=Date.now()*1000+Math.floor(Math.random()*1000);}while(visits.some(v=>v.id===id));
+  return id;
+}
 function currentProject(){return projects.find(p=>p.id===currentProjectId)||null;}
 function safeFileName(s){return String(s||'').replace(/[\\/:*?"<>|\s]+/g,'_').slice(0,40);}
 
@@ -615,21 +629,132 @@ function whenFirebaseReady(){
     window.addEventListener('firebaseReady',()=>res(),{once:true});
   });
 }
-function projDoc(pid){return window._fs.doc(window._fs.db,'data','p_'+pid);}
-function indexDoc(){return window._fs.doc(window._fs.db,'data','projectIndex');}
+// v2形式（1軒ずつ保存）は新しい場所に置く。旧版の端末が古い形式で上書きしても消えないように
+function projDoc(pid){return window._fs.doc(window._fs.db,'data','v2_'+pid);}
+function indexDoc(){return window._fs.doc(window._fs.db,'data','projectIndex2');}
+function legacyProjDoc(pid){return window._fs.doc(window._fs.db,'data','p_'+pid);}
+function legacyIndexDoc(){return window._fs.doc(window._fs.db,'data','projectIndex');}
 
-function saveToFirestore(){
-  if(!fsReady()||!currentProjectId)return Promise.resolve();
-  const payload=JSON.parse(JSON.stringify({visits,nextId,reporter:projectReporter||'',addrPrefix:projectAddrPrefix||'',updatedAt:Date.now()}));
-  const p=window._fs.setDoc(projDoc(currentProjectId),payload);
-  p.then(showAutosave).catch(e=>{console.error('Firestore save error',e);showToast('クラウド保存に失敗しました');});
+// ---- 保存方式 ----
+// 物件ドキュメント: vmap.<訪問先ID> に1軒ずつ保存（差分だけ書き込む）。
+// 複数のiPadがオフラインで別々の家を編集しても、電波が戻った時に上書きし合わない。
+// 削除は {deleted:true} の印を付ける（古い端末のデータで復活しないように）。
+// 物件一覧: projectIndex の pmap.<物件ID> に1件ずつ保存。
+const CLOUD_READONLY=location.protocol==='file:'; // パソコンでファイルを直接開いた時はクラウドに書き込まない
+let synced=new Map();            // 最後にクラウド(端末キャッシュ)と一致していた各訪問先のJSON
+let syncedMeta={reporter:'',addrPrefix:''};
+let convertedProjects=new Set();
+let pendingWrites=0;
+
+function cloudWrite(ref,data,label){
+  if(CLOUD_READONLY){console.log('[read-only] skip write',label);return Promise.resolve();}
+  pendingWrites++;updateSyncStatus();
+  const p=window._fs.setDoc(ref,data,{merge:true});
+  if(!navigator.onLine)showAutosave('📱 iPadに保存しました（電波が戻ると自動送信）');
+  p.then(()=>{pendingWrites--;updateSyncStatus();if(navigator.onLine)showAutosave('☁️ クラウドに保存しました');})
+   .catch(e=>{pendingWrites--;updateSyncStatus();console.error('Firestore save error',label,e);showToast('クラウド保存に失敗しました');});
   return p;
 }
-function saveIndex(){
-  if(!fsReady())return Promise.resolve();
-  const clean=projects.map(p=>{const o={id:p.id,name:p.name,createdAt:p.createdAt||Date.now()};if(p.legacy)o.legacy=true;return o;});
-  return window._fs.setDoc(indexDoc(),{projects:clean,updatedAt:Date.now()}).catch(e=>{console.error(e);showToast('物件一覧の保存に失敗しました');});
+function visitKey(v){return String(v.id);}
+function visitsFromData(data){
+  const m=new Map();
+  if(Array.isArray(data.visits))data.visits.forEach((v,i)=>{if(v&&v.id!=null)m.set(String(v.id),{...v,order:v.order!=null?v.order:i});});
+  if(data.vmap&&typeof data.vmap==='object'){
+    for(const [k,v] of Object.entries(data.vmap)){
+      if(!v)continue;
+      if(v.deleted){m.delete(k);continue;}
+      const base=m.get(k)||{};
+      m.set(k,{...base,...v,id:v.id!=null?v.id:(base.id!=null?base.id:+k)});
+    }
+  }
+  return [...m.values()].sort((a,b)=>(a.order||0)-(b.order||0)||(a.id-b.id));
 }
+function snapshotSynced(){
+  synced=new Map(visits.map(v=>[visitKey(v),JSON.stringify(v)]));
+  syncedMeta={reporter:projectReporter||'',addrPrefix:projectAddrPrefix||''};
+}
+function saveToFirestore(){
+  if(!fsReady()||!currentProjectId)return Promise.resolve();
+  visits.forEach((v,i)=>{v.order=i;});
+  const vmap={};let n=0;
+  const cur=new Map(visits.map(v=>[visitKey(v),JSON.stringify(v)]));
+  cur.forEach((json,k)=>{
+    const before=synced.get(k);
+    if(before===json)return;
+    const now=JSON.parse(json);
+    if(!before){vmap[k]=now;n++;return;}
+    // 変わった項目だけ送る（同じ家の別項目を他の人が直していても消さない）
+    const prev=JSON.parse(before);const part={};
+    for(const f of Object.keys(now))if(JSON.stringify(now[f])!==JSON.stringify(prev[f]))part[f]=now[f];
+    for(const f of Object.keys(prev))if(!(f in now))part[f]=window._fs.deleteField();
+    if(Object.keys(part).length){vmap[k]=part;n++;}
+  });
+  synced.forEach((_,k)=>{if(!cur.has(k)){vmap[k]={id:isNaN(+k)?k:+k,deleted:true};n++;}});
+  const data={};
+  if(n)data.vmap=vmap;
+  if((projectReporter||'')!==syncedMeta.reporter)data.reporter=projectReporter||'';
+  if((projectAddrPrefix||'')!==syncedMeta.addrPrefix)data.addrPrefix=projectAddrPrefix||'';
+  if(!Object.keys(data).length)return Promise.resolve();
+  data.updatedAt=Date.now();
+  synced=cur;syncedMeta={reporter:projectReporter||'',addrPrefix:projectAddrPrefix||''};
+  return cloudWrite(projDoc(currentProjectId),data,'project');
+}
+// 旧形式（data/p_<id> の visits配列）から新形式へ1回だけコピー。旧ドキュメントはそのまま残す（バックアップ）
+async function migrateProjectDoc(pid){
+  if(convertedProjects.has(pid)||CLOUD_READONLY)return;
+  convertedProjects.add(pid);
+  try{
+    const old=await window._fs.getDoc(legacyProjDoc(pid));
+    const d=old.exists()?(old.data()||{}):{};
+    const vmap={};
+    visitsFromData(d).forEach(v=>{vmap[visitKey(v)]=JSON.parse(JSON.stringify(v));});
+    await cloudWrite(projDoc(pid),{vmap,reporter:d.reporter||'',addrPrefix:d.addrPrefix||'',
+      migratedFrom:old.exists()?'p_'+pid:'',updatedAt:Date.now()},'migrate-project');
+  }catch(e){console.error('migrate project',e);convertedProjects.delete(pid);}
+}
+// 旧形式の物件一覧（projectIndex）から新形式（projectIndex2）へ1回だけコピー
+async function migrateIndex(){
+  if(migrating)return;
+  if(CLOUD_READONLY){showToast('（パソコンのファイル表示中のためクラウドには書き込みません）');return;}
+  migrating=true;
+  try{
+    const old=await window._fs.getDoc(legacyIndexDoc());
+    const list=old.exists()?projectsFromIndex(old.data()||{}):[];
+    if(!list.length){await migrateLegacy();return;}
+    const pmap={};
+    list.forEach(p=>{const o={id:p.id,name:p.name,createdAt:p.createdAt||Date.now()};if(p.legacy)o.legacy=true;pmap[p.id]=o;});
+    await cloudWrite(indexDoc(),{pmap,migratedFrom:'projectIndex',updatedAt:Date.now()},'migrate-index');
+  }catch(e){console.error('migrate index',e);showToast('初期化に失敗しました。通信を確認してください');}
+  finally{migrating=false;}
+}
+function projectsFromIndex(data){
+  const m=new Map();
+  if(Array.isArray(data.projects))data.projects.forEach(p=>{if(p&&p.id)m.set(p.id,{...p});});
+  if(data.pmap&&typeof data.pmap==='object'){
+    for(const [k,p] of Object.entries(data.pmap)){
+      if(!p)continue;
+      if(p.deleted){m.delete(k);continue;}
+      m.set(k,{...(m.get(k)||{}),...p,id:k});
+    }
+  }
+  return [...m.values()].filter(p=>p.name).sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
+}
+function saveIndexEntry(id,entry){
+  if(!fsReady())return Promise.resolve();
+  return cloudWrite(indexDoc(),{pmap:{[id]:entry},updatedAt:Date.now()},'index');
+}
+
+// ---- オフライン／未送信の表示 ----
+function updateSyncStatus(){
+  const el=document.getElementById('sync-status');
+  if(!el)return;
+  const off=!navigator.onLine;
+  if(off){el.textContent=pendingWrites>0?'📴 オフライン・未送信あり（iPadに保存済み）':'📴 オフライン（iPadに保存されます）';el.className='sync-status off';}
+  else if(pendingWrites>0){el.textContent='⏳ 送信中…';el.className='sync-status busy';}
+  else{el.textContent='';el.className='sync-status';}
+}
+window.addEventListener('online',()=>{updateSyncStatus();if(pendingWrites>0)showToast('📶 電波が戻りました。未送信のデータを送っています');});
+window.addEventListener('offline',updateSyncStatus);
 function scheduleAutoSave(){
   if(autoSaveTimer)clearTimeout(autoSaveTimer);
   autoSaveTimer=setTimeout(()=>{autoSaveTimer=null;saveToFirestore();},600);
@@ -641,23 +766,32 @@ function flushSave(){
 function subscribeProject(pid){
   if(projectUnsub){projectUnsub();projectUnsub=null;}
   firstProjectSnap=true;
-  projectUnsub=window._fs.onSnapshot(projDoc(pid),snap=>{
+  projectUnsub=window._fs.onSnapshot(projDoc(pid),{includeMetadataChanges:true},snap=>{
     if(pid!==currentProjectId)return;
-    if(snap.metadata.hasPendingWrites)return; // 自分の書き込みのエコーは無視
+    // まだ送っていない手元の変更があれば先に送る（送ると最新状態で再度呼ばれる）
+    if(autoSaveTimer){flushSave();return;}
     if(!snap.exists()){
-      if(snap.metadata.fromCache)return;
-      visits=[];nextId=1;projectReporter='';projectAddrPrefix='';render();firstProjectSnap=false;return;
+      if(snap.metadata.fromCache){
+        if(firstProjectSnap&&!navigator.onLine)showToast('この物件はこのiPadにまだ保存されていません。電波のある所で一度開いてください');
+        return;
+      }
+      // 新形式がまだ無い → 旧形式からコピー（コピー後にもう一度呼ばれる）
+      migrateProjectDoc(pid);
+      return;
     }
-    const data=snap.data();
-    if(!data||!Array.isArray(data.visits))return;
-    visits=data.visits;
-    nextId=data.nextId||(Math.max(0,...visits.map(v=>v.id||0))+1);
-    projectReporter=data.reporter||'';
-    projectAddrPrefix=data.addrPrefix||'';
-    const ri=document.getElementById('report-reporter');
-    if(ri&&document.activeElement!==ri)ri.value=projectReporter;
-    render();
-    if(!firstProjectSnap)showToast('🔄 データを同期しました');
+    const data=snap.data()||{};
+    const newVisits=visitsFromData(data);
+    const changed=JSON.stringify(newVisits)!==JSON.stringify(visits)||(data.reporter||'')!==projectReporter||(data.addrPrefix||'')!==projectAddrPrefix;
+    if(changed||firstProjectSnap){
+      visits=newVisits;
+      projectReporter=data.reporter||'';
+      projectAddrPrefix=data.addrPrefix||'';
+      snapshotSynced();
+      const ri=document.getElementById('report-reporter');
+      if(ri&&document.activeElement!==ri)ri.value=projectReporter;
+      render();
+      if(!firstProjectSnap&&!snap.metadata.hasPendingWrites)showToast('🔄 他の端末の変更を反映しました');
+    }
     firstProjectSnap=false;
   },err=>console.error('Firestore sync error',err));
 }
@@ -668,14 +802,14 @@ async function startSync(){
   indexUnsub=window._fs.onSnapshot(indexDoc(),{includeMetadataChanges:true},async snap=>{
     if(!snap.exists()){
       if(snap.metadata.fromCache)return; // オフライン時は勝手に作らない
-      if(!indexInitialized)await migrateLegacy();
+      if(!indexInitialized)await migrateIndex();
       return;
     }
     const data=snap.data()||{};
-    projects=Array.isArray(data.projects)?data.projects:[];
+    projects=projectsFromIndex(data);
     if(!projects.length){
       if(snap.metadata.fromCache)return;
-      if(!indexInitialized){await migrateLegacy();return;}
+      if(!indexInitialized){await migrateIndex();return;}
     }
     renderProjectHeader();
     renderProjectList();
@@ -684,28 +818,43 @@ async function startSync(){
       const saved=lsGet('kinrin_currentProject');
       const pid=projects.some(p=>p.id===saved)?saved:projects[0].id;
       switchProject(pid,true);
+      prefetchProjects();
     }else if(!projects.some(p=>p.id===currentProjectId)&&projects.length){
       showToast('この物件は削除されました');
       switchProject(projects[0].id,true);
     }
   },err=>{console.error(err);showToast('クラウドに接続できません');});
+  // 前回までに送れなかったデータがあれば、送り終わるまで「未送信あり」を表示
+  pendingWrites++;updateSyncStatus();
+  window._fs.waitForPendingWrites(window._fs.db).catch(()=>{}).finally(()=>{pendingWrites--;updateSyncStatus();});
 }
+// 電波のある時に全物件をiPadに取り込んでおく（外で別の物件を開いても見られるように）
+function prefetchProjects(){
+  if(!navigator.onLine)return;
+  projects.forEach(p=>{
+    if(p.id===currentProjectId)return;
+    window._fs.getDoc(projDoc(p.id)).then(s=>{if(!s.exists()&&!s.metadata.fromCache)migrateProjectDoc(p.id);}).catch(()=>{});
+  });
+}
+window.addEventListener('online',()=>{if(indexInitialized)prefetchProjects();});
 
 // 旧バージョン（data/main）のデータを「物件1」として引き継ぐ
 let migrating=false;
 async function migrateLegacy(){
-  if(migrating)return;migrating=true;
+  migrating=true;
   try{
+    if(CLOUD_READONLY)throw new Error('read-only');
     const old=await window._fs.getDoc(window._fs.doc(window._fs.db,'data','main'));
     const id=newId();
     const p={id,name:'物件1',createdAt:Date.now()};
     if(old.exists()&&Array.isArray(old.data().visits)&&old.data().visits.length){
       const d=old.data();
       p.legacy=true;
-      await window._fs.setDoc(projDoc(id),{visits:d.visits,nextId:d.nextId||d.visits.length+1,updatedAt:Date.now()});
+      const vmap={};visitsFromData({visits:d.visits}).forEach(v=>{vmap[visitKey(v)]=v;});
+      await window._fs.setDoc(projDoc(id),{vmap,updatedAt:Date.now()});
     }
     projects=[p];
-    await saveIndex();
+    await saveIndexEntry(id,p);
   }catch(e){console.error('migrate error',e);showToast('初期化に失敗しました。通信を確認してください');}
   migrating=false;
 }
@@ -718,6 +867,7 @@ async function switchProject(pid,silent){
   currentProjectId=pid;
   lsSet('kinrin_currentProject',pid);
   visits=[];nextId=1;editingId=null;projectReporter='';projectAddrPrefix='';
+  snapshotSynced();
   ['detail-modal','add-modal'].forEach(closeModal);
   renderProjectHeader();
   renderProjectList();
@@ -759,11 +909,13 @@ function selectProject(pid){
 async function createProject(name,data,mapRec){
   const id=newId();
   const p={id,name,createdAt:Date.now()};
-  // setDocはサーバー応答まで待つとオフライン時に止まるので待たない（端末内には即反映される）
-  if(data)window._fs.setDoc(projDoc(id),{visits:data.visits||[],nextId:data.nextId||1,updatedAt:Date.now()}).catch(e=>{console.error(e);showToast('クラウド保存に失敗しました');});
+  // 書き込みはサーバー応答を待たない（オフラインでも端末内に即反映され、電波が戻ると送信される）
+  const vmap={};
+  if(data&&Array.isArray(data.visits))visitsFromData({visits:data.visits}).forEach(v=>{vmap[visitKey(v)]=JSON.parse(JSON.stringify(v));});
+  cloudWrite(projDoc(id),{vmap,updatedAt:Date.now()},'create');
   if(mapRec)await dbSet('map_'+id,mapRec).catch(e=>console.error(e));
   projects.push(p);
-  saveIndex();
+  saveIndexEntry(id,p);
   return id;
 }
 async function createProjectFromInput(){
@@ -781,15 +933,19 @@ function renameProject(pid){
   const name=prompt('物件名を入力',p.name);
   if(!name||!name.trim())return;
   p.name=name.trim();
-  saveIndex();renderProjectHeader();renderProjectList();
+  saveIndexEntry(pid,{id:pid,name:p.name,createdAt:p.createdAt||Date.now()});
+  renderProjectHeader();renderProjectList();
 }
 async function deleteProject(pid){
   const p=projects.find(x=>x.id===pid);if(!p)return;
   if(projects.length<=1){showToast('最後の物件は削除できません');return;}
   if(!confirm(`物件「${p.name}」を削除しますか？\nピン・訪問記録・下絵がすべて消え、元に戻せません。\n（必要ならメニューからJSONバックアップを先に取ってください）`))return;
   projects=projects.filter(x=>x.id!==pid);
-  saveIndex();
-  window._fs.deleteDoc(projDoc(pid)).catch(e=>console.error(e));
+  saveIndexEntry(pid,{deleted:true,deletedAt:Date.now()});
+  if(!CLOUD_READONLY){
+    window._fs.deleteDoc(projDoc(pid)).catch(e=>console.error(e));
+    window._fs.deleteDoc(legacyProjDoc(pid)).catch(()=>{});
+  }
   dbDel('map_'+pid).catch(()=>{});
   if(pid===currentProjectId)await switchProject(projects[0].id,true);
   renderProjectList();
@@ -841,8 +997,9 @@ function requestPersist(){
   try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();}catch(e){}
 }
 
-function showAutosave(){
+function showAutosave(text){
   const bar=document.getElementById('autosave-bar');
+  if(text)bar.textContent=text;
   bar.classList.remove('hidden');
   clearTimeout(showAutosave._t);
   showAutosave._t=setTimeout(()=>bar.classList.add('hidden'),2000);
@@ -1394,8 +1551,8 @@ function confirmAdd(){
   const addr=document.getElementById('add-address').value.trim();
   const px=pendingPinX!==null?pendingPinX:Math.random()*0.7+0.15;
   const py=pendingPinY!==null?pendingPinY:Math.random()*0.7+0.15;
-  const displayNm=name||('No.'+nextId);
-  visits.push({id:nextId++,name:displayNm,tenure:getTenure('add-tenure'),address:addr,status:'unvisited',memo:'',history:[],pinX:px,pinY:py});
+  const displayNm=name||('No.'+(visits.length+1));
+  visits.push({id:genVisitId(),name:displayNm,tenure:getTenure('add-tenure'),address:addr,status:'unvisited',memo:'',history:[],pinX:px,pinY:py});
   pendingPinX=null;pendingPinY=null;
   if(addr)lsSet('kinrin_lastAddr_'+currentProjectId,addr);
   closeModal('add-modal');
@@ -2024,6 +2181,9 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 
 // ===== INIT =====
 requestPersist();
+updateSyncStatus();
+// クラウド機能が読み込めない場合（初回をオフラインで開いた等）の案内
+setTimeout(()=>{if(!fsReady())showToast('データ機能を読み込めません。一度電波のある所でアプリを開いてください');},8000);
 render();
 openDB().catch(e=>console.error('IndexedDB',e)).then(()=>{
   showInstallBanner();
