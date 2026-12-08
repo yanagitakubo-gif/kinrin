@@ -716,6 +716,10 @@ function cloudWrite(ref,data,label){
   return p;
 }
 function visitKey(v){return String(v.id);}
+// クラウドから届くデータは項目の並び順が毎回変わるため、並び順を無視して比べる
+function stableStr(o){
+  return JSON.stringify(o,(k,v)=>(v&&typeof v==='object'&&!Array.isArray(v))?Object.keys(v).sort().reduce((a,x)=>(a[x]=v[x],a),{}):v);
+}
 function visitsFromData(data){
   const m=new Map();
   if(Array.isArray(data.visits))data.visits.forEach((v,i)=>{if(v&&v.id!=null)m.set(String(v.id),{...v,order:v.order!=null?v.order:i});});
@@ -730,14 +734,14 @@ function visitsFromData(data){
   return [...m.values()].sort((a,b)=>(a.order||0)-(b.order||0)||(a.id-b.id));
 }
 function snapshotSynced(){
-  synced=new Map(visits.map(v=>[visitKey(v),JSON.stringify(v)]));
+  synced=new Map(visits.map(v=>[visitKey(v),stableStr(v)]));
   syncedMeta={reporter:projectReporter||'',addrPrefix:projectAddrPrefix||''};
 }
 function saveToFirestore(){
   if(!fsReady()||!currentProjectId)return Promise.resolve();
   visits.forEach((v,i)=>{v.order=i;});
   const vmap={};let n=0;
-  const cur=new Map(visits.map(v=>[visitKey(v),JSON.stringify(v)]));
+  const cur=new Map(visits.map(v=>[visitKey(v),stableStr(v)]));
   cur.forEach((json,k)=>{
     const before=synced.get(k);
     if(before===json)return;
@@ -745,7 +749,7 @@ function saveToFirestore(){
     if(!before){vmap[k]=now;n++;return;}
     // 変わった項目だけ送る（同じ家の別項目を他の人が直していても消さない）
     const prev=JSON.parse(before);const part={};
-    for(const f of Object.keys(now))if(JSON.stringify(now[f])!==JSON.stringify(prev[f]))part[f]=now[f];
+    for(const f of Object.keys(now))if(stableStr(now[f])!==stableStr(prev[f]))part[f]=now[f];
     for(const f of Object.keys(prev))if(!(f in now))part[f]=window._fs.deleteField();
     if(Object.keys(part).length){vmap[k]=part;n++;}
   });
@@ -841,7 +845,7 @@ function subscribeProject(pid){
     }
     const data=snap.data()||{};
     const newVisits=visitsFromData(data);
-    const changed=JSON.stringify(newVisits)!==JSON.stringify(visits)||(data.reporter||'')!==projectReporter||(data.addrPrefix||'')!==projectAddrPrefix;
+    const changed=stableStr(newVisits)!==stableStr(visits)||(data.reporter||'')!==projectReporter||(data.addrPrefix||'')!==projectAddrPrefix;
     if(changed||firstProjectSnap){
       visits=newVisits;
       projectReporter=data.reporter||'';
@@ -1572,9 +1576,15 @@ function renderStats(){
   document.getElementById('progress-bar').style.width=(t?Math.round(done/t*100):0)+'%';
   document.getElementById('header-sub').textContent=`訪問先: ${t}件 / 訪問済: ${done}件`;
 }
+let normSaveTimes=[];
 function render(){
   // 同一所有者：子番号を親と同じステータスにそろえる
-  if(normalizeOwnerGroups())scheduleAutoSave();
+  // （安全装置：30秒に5回を超えて自動保存が続く場合は止める）
+  if(normalizeOwnerGroups()){
+    const t=Date.now();normSaveTimes=normSaveTimes.filter(x=>t-x<30000);
+    if(normSaveTimes.length<5){normSaveTimes.push(t);scheduleAutoSave();}
+    else console.warn('owner sync: auto-save suppressed');
+  }
   renderList();renderStats();renderPins();
 }
 
@@ -1775,12 +1785,12 @@ function releaseChild(c){
 // 親のステータス・履歴を子へ写す。変更があれば true
 function syncChildren(p){
   let changed=false;
-  const hj=JSON.stringify(p.history||[]);
+  const hj=stableStr(p.history||[]);
   groupMembers(p).forEach(c=>{
     if(c===p)return;
     if(!c.ownerChild){makeChild(c);changed=true;}
     if(c.status!==p.status){c.status=p.status;changed=true;}
-    if(JSON.stringify(c.history||[])!==hj){c.history=JSON.parse(hj);changed=true;}
+    if(stableStr(c.history||[])!==hj){c.history=JSON.parse(hj);changed=true;}
   });
   return changed;
 }

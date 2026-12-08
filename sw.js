@@ -1,5 +1,5 @@
 // 版を上げるたびにこの番号を変える
-const CACHE_NAME = 'kinrin-v29';
+const CACHE_NAME = 'kinrin-v30';
 const LOCAL_ASSETS = ['./', './index.html', './manifest.json', './icon.svg', './report-template.xlsx'];
 // オフラインでも開けるよう、外部ライブラリも最初にまとめてiPadに保存しておく
 const CDN_ASSETS = [
