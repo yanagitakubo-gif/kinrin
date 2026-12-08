@@ -149,6 +149,40 @@ textarea.form-input{resize:none;min-height:70px}
 .seg{display:flex;gap:6px}
 .seg-btn{flex:1;padding:10px 6px;border-radius:var(--radius);border:1.5px solid var(--border2);background:transparent;color:var(--text2);font-size:14px;font-weight:600;cursor:pointer;font-family:inherit}
 .seg-btn.on{background:var(--purple-light);border-color:var(--purple);color:var(--purple-text)}
+/* 詳細画面：上部固定バー＋iPadでは2列 */
+.modal.detail{max-width:980px;padding-top:0}
+.detail-head{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:8px;background:var(--bg);padding:12px 0 10px;margin-bottom:6px;border-bottom:1px solid var(--border)}
+.detail-title{flex:1;min-width:0;font-size:16px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.head-save{padding:9px 22px;border-radius:10px;border:none;background:var(--purple);color:#fff;font-size:15px;font-weight:700;cursor:pointer;font-family:inherit}
+.head-close{background:none;border:none;font-size:26px;line-height:1;color:var(--text2);cursor:pointer;padding:0 4px}
+.detail-cols{display:grid;grid-template-columns:1fr;gap:0 20px}
+@media (min-width:700px){.detail-cols{grid-template-columns:1fr 1fr}}
+.detail .form-group{margin-bottom:11px}
+.name-row{display:flex;gap:6px;align-items:center}
+.name-row .form-input{flex:1;min-width:0}
+.seg-mini{flex-shrink:0}
+.seg-mini .seg-btn{flex:none;padding:9px 9px;font-size:13px}
+.detail .datetime-row{margin-bottom:8px}
+.detail .status-grid{grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:0}
+.detail .status-btn{padding:10px 2px;font-size:12px}
+.detail textarea.form-input{min-height:96px}
+.fold{border:1px solid var(--border);border-radius:var(--radius);margin-bottom:10px;background:var(--bg)}
+.fold>summary{padding:11px 12px;font-size:13px;font-weight:600;color:var(--text2);cursor:pointer;list-style:none;display:flex;align-items:center;gap:6px}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary::after{content:'›';margin-left:auto;font-size:16px;transition:transform .2s}
+.fold[open]>summary::after{transform:rotate(90deg)}
+.fold>*:not(summary){margin:0 12px 12px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.zip-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.zip-row .form-input{width:170px;flex:none}
+.zip-status{font-size:12px;color:var(--text3);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.zip-status .mini-btn{padding:5px 8px}
+.detail-foot{display:flex;gap:6px;align-items:center;margin-top:4px;flex-wrap:wrap}
+.owner-current{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px;font-size:13px}
+.owner-current:empty{display:none}
+.owner-chip{display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:16px;background:#fff3e0;border:1px solid #f5c58a;color:#8a4b08;font-weight:600;font-size:12px}
+.owner-chip button{border:none;background:none;color:#8a4b08;font-size:14px;cursor:pointer;padding:0 0 0 2px;line-height:1}
+.owner-tag{display:inline-block;font-size:10px;font-weight:600;padding:1px 6px;border-radius:6px;margin-left:4px;vertical-align:1px;background:#fff3e0;color:#8a4b08}
 .addr-tools{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .addr-chip{padding:6px 10px;border-radius:16px;border:1px solid var(--border2);background:var(--bg2);font-size:12px;color:var(--text2);cursor:pointer;font-family:inherit;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .addr-chip.main{background:var(--purple-light);border-color:#c5bef8;color:var(--purple-text);font-weight:600}
@@ -331,75 +365,89 @@ table.report tr.warn td{background:#fff8e6}
 
 <!-- DETAIL MODAL -->
 <div class="modal-bg hidden" id="detail-modal">
-  <div class="modal">
-    <div class="modal-handle"></div>
-    <button class="modal-close" onclick="closeModal('detail-modal')">×</button>
-    <div class="form-group" style="margin-bottom:10px">
-      <label class="form-label">名前（タップして編集）</label>
-      <input type="text" class="form-input" id="d-name" placeholder="名前">
+  <div class="modal detail">
+    <!-- 上部に固定：番号・保存・閉じる（下までスクロールしなくても保存できる） -->
+    <div class="detail-head">
+      <div class="detail-title" id="d-title">No.</div>
+      <button class="head-save" onclick="saveDetail()">保存</button>
+      <button class="head-close" onclick="closeModal('detail-modal')">×</button>
     </div>
-    <div class="form-group" style="margin-bottom:10px">
-      <label class="form-label">区分（名前の後ろに表示されます）</label>
-      <div class="seg" id="d-tenure">
-        <button class="seg-btn" data-v="" onclick="selTenure('d-tenure','')">指定なし</button>
-        <button class="seg-btn" data-v="bunjo" onclick="selTenure('d-tenure','bunjo')">分譲</button>
-        <button class="seg-btn" data-v="chintai" onclick="selTenure('d-tenure','chintai')">賃貸</button>
-      </div>
-    </div>
-    <div class="form-group" style="margin-bottom:12px">
-      <label class="form-label">住所</label>
-      <input type="text" class="form-input" id="d-address" placeholder="住所" onfocus="caretToEnd(this)">
-      <div class="addr-tools" id="d-addr-tools"></div>
-    </div>
-    <div id="d-warning" class="warning-box hidden"></div>
-    <div class="form-group">
-      <div class="section-lbl">訪問日時</div>
-      <div class="datetime-row">
-        <input type="date" class="form-input" id="d-date">
-        <input type="time" class="form-input" id="d-time">
-      </div>
-    </div>
-    <div class="form-group">
-      <div class="section-lbl">訪問結果</div>
-      <div class="status-grid">
-        <button class="status-btn" id="sb-absent" onclick="selStatus('absent')">🔵 不在</button>
-        <button class="status-btn" id="sb-ok" onclick="selStatus('ok')">🟢 意見なし</button>
-        <button class="status-btn" id="sb-opinion" onclick="selStatus('opinion')">🔴 意見あり</button>
-        <button class="status-btn" id="sb-follow_unknown" onclick="selStatus('follow_unknown')">❓ 連絡先不明</button>
-        <button class="status-btn" id="sb-follow_known" onclick="selStatus('follow_known')">📞 連絡先把握</button>
-        <button class="status-btn" id="sb-contact" onclick="selStatus('contact')">✅ 連絡済</button>
-        <button class="status-btn" id="sb-mailed" onclick="selStatus('mailed')">📮 郵送済</button>
-      </div>
-    </div>
-    <div class="form-group">
-      <div class="section-lbl">後日連絡用メモ</div>
-      <div class="contact-grid">
-        <input type="text" class="form-input" id="d-contact-name" placeholder="連絡先名前">
-        <div style="display:flex;gap:6px;align-items:center">
-          <input type="text" class="form-input" id="d-contact-zip" placeholder="郵便番号（例：2700000）" maxlength="8" inputmode="numeric" style="flex:1" oninput="onZipInput(this)">
-          <span id="zip-status" style="font-size:11px;color:var(--text3);white-space:nowrap;min-width:36px"></span>
+    <div class="detail-cols">
+      <div class="detail-col">
+        <div class="form-group">
+          <label class="form-label">名前</label>
+          <div class="name-row">
+            <input type="text" class="form-input" id="d-name" placeholder="名前">
+            <div class="seg seg-mini" id="d-tenure">
+              <button class="seg-btn" data-v="" onclick="selTenure('d-tenure','')">なし</button>
+              <button class="seg-btn" data-v="bunjo" onclick="selTenure('d-tenure','bunjo')">分譲</button>
+              <button class="seg-btn" data-v="chintai" onclick="selTenure('d-tenure','chintai')">賃貸</button>
+            </div>
+          </div>
         </div>
-        <div style="display:flex;gap:6px;align-items:center">
-          <input type="text" class="form-input" id="d-contact-address" placeholder="連絡先住所（郵便番号入力で自動入力）" style="flex:1">
-          <button onclick="openGmap(document.getElementById('d-contact-address').value)" style="flex-shrink:0;padding:8px 10px;border-radius:8px;border:1px solid var(--border2);background:var(--bg2);font-size:12px;cursor:pointer;white-space:nowrap;font-family:inherit">🗺 地図</button>
+        <div class="form-group">
+          <label class="form-label">住所</label>
+          <input type="text" class="form-input" id="d-address" placeholder="住所" onfocus="caretToEnd(this)">
+          <div class="addr-tools" id="d-addr-tools"></div>
         </div>
-        <input type="tel" class="form-input" id="d-contact-phone" placeholder="連絡先電話番号">
+        <div id="d-warning" class="warning-box hidden"></div>
+        <div class="form-group">
+          <label class="form-label">訪問日時・結果（結果を選んで保存すると履歴に残ります）</label>
+          <div class="datetime-row">
+            <input type="date" class="form-input" id="d-date">
+            <input type="time" class="form-input" id="d-time">
+          </div>
+          <div class="status-grid">
+            <button class="status-btn" id="sb-absent" onclick="selStatus('absent')">🔵 不在</button>
+            <button class="status-btn" id="sb-ok" onclick="selStatus('ok')">🟢 意見なし</button>
+            <button class="status-btn" id="sb-opinion" onclick="selStatus('opinion')">🔴 意見あり</button>
+            <button class="status-btn" id="sb-mailed" onclick="selStatus('mailed')">📮 郵送済</button>
+            <button class="status-btn" id="sb-follow_unknown" onclick="selStatus('follow_unknown')">❓ 連絡先不明</button>
+            <button class="status-btn" id="sb-follow_known" onclick="selStatus('follow_known')">📞 連絡先把握</button>
+            <button class="status-btn" id="sb-contact" onclick="selStatus('contact')">✅ 連絡済</button>
+          </div>
+        </div>
+      </div>
+      <div class="detail-col">
+        <div class="form-group">
+          <label class="form-label">メモ・意見内容（報告書の備考欄）</label>
+          <textarea class="form-input" id="d-memo" placeholder="特記事項を入力..."></textarea>
+        </div>
+        <details class="fold" id="d-contact-box">
+          <summary id="d-contact-sum">📞 後日連絡用メモ</summary>
+          <div class="contact-grid">
+            <div class="two">
+              <input type="text" class="form-input" id="d-contact-name" placeholder="連絡先名前">
+              <input type="tel" class="form-input" id="d-contact-phone" placeholder="電話番号">
+            </div>
+            <div class="zip-row">
+              <input type="text" class="form-input" id="d-contact-zip" placeholder="〒（例：2700000）" maxlength="8" inputmode="numeric" oninput="onZipInput(this)">
+              <span id="zip-status" class="zip-status"></span>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center">
+              <input type="text" class="form-input" id="d-contact-address" placeholder="連絡先住所（〒を入れると候補が出ます）" style="flex:1">
+              <button class="mini-btn" onclick="openGmap(document.getElementById('d-contact-address').value)">🗺 地図</button>
+            </div>
+          </div>
+        </details>
+        <details class="fold" id="d-owner-box">
+          <summary id="d-owner-sum">🔗 同一所有者（報告書で1行にまとめる）</summary>
+          <div id="d-owner-group" class="owner-current"></div>
+          <select class="form-input" id="d-owner-select" onchange="linkOwner(this.value);this.value=''">
+            <option value="">＋ 同じ所有者の番号を選ぶ…</option>
+          </select>
+        </details>
+        <details class="fold" id="d-history-box">
+          <summary id="d-history-sum">🕘 訪問履歴</summary>
+          <div id="d-history"></div>
+        </details>
+        <div class="detail-foot">
+          <button class="mini-btn" onclick="moveVisit(editingId,-1)">↑ 番号を上へ</button>
+          <button class="mini-btn" onclick="moveVisit(editingId,1)">↓ 番号を下へ</button>
+          <button class="mini-btn danger" style="margin-left:auto" onclick="deleteVisit()">🗑 ピンを削除</button>
+        </div>
       </div>
     </div>
-
-    <div class="form-group">
-      <div class="section-lbl">メモ・意見内容（報告書の備考欄になります）</div>
-      <textarea class="form-input" id="d-memo" placeholder="特記事項を入力..."></textarea>
-    </div>
-    <div id="d-history"></div>
-
-    <div style="display:flex;gap:8px;margin-top:10px">
-      <button class="save-btn gray" style="margin-top:0" onclick="moveVisit(editingId,-1)">↑ 番号を上へ</button>
-      <button class="save-btn gray" style="margin-top:0" onclick="moveVisit(editingId,1)">↓ 番号を下へ</button>
-    </div>
-    <button class="save-btn" onclick="saveDetail()">保存する</button>
-
-    <button class="save-btn danger" onclick="deleteVisit()">このピンを削除</button>
   </div>
 </div>
 
@@ -1473,7 +1521,7 @@ function renderList(){
         <div style="font-size:10px;font-weight:600;color:var(--text2);margin-top:1px">No.${num}</div>
       </div>
       <div class="item-info">
-        <div class="item-name">${esc(displayName(v))}</div>
+        <div class="item-name">${esc(displayName(v))}${v.ownerGroup&&groupMembers(v).length>1?`<span class="owner-tag">🔗 ${groupNumbers(v)}</span>`:''}</div>
         <div class="item-sub">${esc(v.address||'住所未設定')}${last?' · '+fmtDT(last.date,last.time):''}</div>
         ${v.contactName?`<div class="item-contact-row" style="margin-top:4px">👤 ${esc(v.contactName)}</div>`:''}
         ${v.contactPhone?`<div class="item-contact-row" style="margin-top:2px">📞 <a href="tel:${esc(v.contactPhone)}" onclick="event.stopPropagation()">${esc(v.contactPhone)}</a></div>`:''}
@@ -1618,6 +1666,13 @@ function openDetail(id){
   // 住所が空なら共通住所を入れておく
   document.getElementById('d-address').value=v.address||projectAddrPrefix||'';
   renderAddrTools('d-address','d-addr-tools');
+  renderOwnerGroup(v);
+  document.getElementById('d-title').textContent='No.'+visitNo(v)+'　'+displayName(v);
+  // 入力がある項目だけ開いておく（空の項目は畳んで画面を短く）
+  document.getElementById('d-contact-box').open=!!(v.contactName||v.contactPhone||v.contactZip||v.contactAddress);
+  document.getElementById('d-contact-sum').textContent='📞 後日連絡用メモ'+((v.contactName||v.contactPhone||v.contactAddress)?'（入力あり）':'');
+  document.getElementById('d-owner-box').open=groupMembers(v).length>1;
+  document.getElementById('d-history-box').open=false;
   document.getElementById('d-date').value=nowDate();
   document.getElementById('d-time').value=nowTime();
   document.getElementById('d-memo').value=v.memo||'';
@@ -1643,8 +1698,11 @@ function openDetail(id){
 }
 function renderHistoryInModal(v){
   const sec=document.getElementById('d-history');
+  const box=document.getElementById('d-history-box');
+  box.style.display=v.history.length?'':'none';
+  document.getElementById('d-history-sum').textContent='🕘 訪問履歴（'+v.history.length+'件）';
   if(!v.history.length){sec.innerHTML='';return;}
-  sec.innerHTML=`<div class="section-lbl">訪問履歴</div>`+
+  sec.innerHTML=
     v.history.slice().reverse().map((h,idx)=>{
       const realIndex=v.history.length-1-idx;
       return `
@@ -1655,7 +1713,7 @@ function renderHistoryInModal(v){
         </div>
         <button onclick="deleteHistoryItem(${v.id},${realIndex})" style="border:none;background:#fcebeb;color:#A32D2D;border-radius:6px;padding:4px 8px;cursor:pointer">削除</button>
       </div>`;
-    }).join('')+`<div style="margin-bottom:14px"></div>`;
+    }).join('');
 }
 function updateStatusBtns(s){
   ['absent','ok','opinion','follow_unknown','follow_known','contact','mailed'].forEach(k=>{
@@ -1666,6 +1724,52 @@ function updateStatusBtns(s){
   });
 }
 function selStatus(s){pendingStatus=s;updateStatusBtns(s);}
+// ===== 同一所有者のまとめ（番号は変えず、報告書で「8・55」のように1行にする） =====
+function groupMembers(v){
+  if(!v||!v.ownerGroup)return v?[v]:[];
+  return visits.filter(x=>x.ownerGroup===v.ownerGroup);
+}
+function visitNo(v){return visits.indexOf(v)+1;}
+function groupNumbers(v){return groupMembers(v).map(visitNo).sort((a,b)=>a-b).join('・');}
+function renderOwnerGroup(v){
+  const box=document.getElementById('d-owner-group');
+  const members=groupMembers(v);
+  document.getElementById('d-owner-sum').textContent=members.length>1?`🔗 同一所有者：${groupNumbers(v)}（報告書で1行）`:'🔗 同一所有者（報告書で1行にまとめる）';
+  if(members.length>1){
+    box.innerHTML=`<span style="color:var(--text2)">報告書では「${groupNumbers(v)}」で1行：</span>`+
+      members.slice().sort((a,b)=>visitNo(a)-visitNo(b)).map(m=>
+        `<span class="owner-chip">No.${visitNo(m)} ${esc(displayName(m))}${m.id===v.id?'':`<button title="まとめから外す" onclick="unlinkOwner(${m.id})">×</button>`}</span>`).join('')+
+      `<button class="mini-btn" onclick="unlinkOwner(${v.id})">この番号をまとめから外す</button>`;
+  }else box.innerHTML='';
+  const sel=document.getElementById('d-owner-select');
+  const memberIds=new Set(members.map(m=>m.id));
+  sel.innerHTML='<option value="">＋ 同じ所有者の番号を選ぶ…</option>'+
+    visits.filter(x=>!memberIds.has(x.id)).map(x=>`<option value="${x.id}">No.${visitNo(x)}　${esc(displayName(x))}${x.address?'（'+esc(x.address)+'）':''}</option>`).join('');
+}
+function linkOwner(otherId){
+  if(!otherId)return;
+  const v=visits.find(x=>x.id===editingId);
+  const o=visits.find(x=>String(x.id)===String(otherId));
+  if(!v||!o)return;
+  // どちらかが既にまとまっていればそのグループに合流（両方なら1つに統合）
+  const g=v.ownerGroup||o.ownerGroup||('g'+Date.now().toString(36)+Math.random().toString(36).slice(2,5));
+  [v.ownerGroup,o.ownerGroup].filter(x=>x&&x!==g).forEach(old=>visits.forEach(x=>{if(x.ownerGroup===old)x.ownerGroup=g;}));
+  v.ownerGroup=g;o.ownerGroup=g;
+  renderOwnerGroup(v);render();scheduleAutoSave();
+  showToast('No.'+groupNumbers(v)+' を同一所有者としてまとめました');
+}
+function unlinkOwner(id){
+  const m=visits.find(x=>x.id===id);if(!m||!m.ownerGroup)return;
+  const g=m.ownerGroup;
+  delete m.ownerGroup;
+  const rest=visits.filter(x=>x.ownerGroup===g);
+  if(rest.length===1)delete rest[0].ownerGroup; // 1件だけ残ったらまとめ自体を解除
+  const v=visits.find(x=>x.id===editingId);
+  if(v)renderOwnerGroup(v);
+  render();scheduleAutoSave();
+  showToast('まとめから外しました');
+}
+
 function saveDetail(){
   const v=visits.find(x=>x.id===editingId);
   if(!v)return;
@@ -1793,6 +1897,28 @@ function buildReportRow(v,asOf){
   row.dates=row.dateList.map(fmtJP).join('\n');
   return row;
 }
+// 同一所有者でまとめた番号は1行にする（番号は「8・55」、住所は改行で並べる）
+function uniqJoin(list,sep){return [...new Set(list.map(s=>String(s||'').trim()).filter(Boolean))].join(sep);}
+function buildGroupedRows(asOf){
+  const out=[];const done=new Set();
+  visits.forEach(v=>{
+    if(done.has(v.id))return;
+    const members=groupMembers(v).slice().sort((a,b)=>visitNo(a)-visitNo(b));
+    members.forEach(m=>done.add(m.id));
+    const rows=members.map(m=>buildReportRow(m,asOf));
+    if(rows.length===1){out.push(rows[0]);return;}
+    // 代表行：ルールに当てはまる行のうち日付が一番新しいもの（無ければ先頭の番号）
+    const lastDate=r=>(r.dateList||[]).slice(-1)[0]||'';
+    const rep=rows.filter(r=>r.rule).sort((a,b)=>lastDate(b).localeCompare(lastDate(a)))[0]||rows[0];
+    out.push({...rep,
+      no:rows.map(r=>r.no).join('・'),
+      name:uniqJoin(rows.map(r=>r.name),'・'),
+      address:uniqJoin(rows.map(r=>r.address),'\n'),
+      contact:uniqJoin(rows.map(r=>r.contact),'\n'),
+      merged:true});
+  });
+  return out;
+}
 let reportRows=[];
 function openReportModal(){
   if(!visits.length){showToast('この物件に訪問先がありません');return;}
@@ -1809,11 +1935,11 @@ function openReportModal(){
 function buildReport(){
   const asOf=document.getElementById('report-date').value||nowDate();
   const incOther=document.getElementById('report-include-other').checked;
-  reportRows=visits.map(v=>buildReportRow(v,asOf)).filter(r=>incOther||r.rule);
+  reportRows=buildGroupedRows(asOf).filter(r=>incOther||r.rule);
   const t=document.getElementById('report-table');
   t.innerHTML=`<thead><tr><th>No.</th><th>名前</th><th>住所</th><th>結果</th><th>訪問日</th><th>内容（タップで修正）</th></tr></thead><tbody>`+
     reportRows.map((r,i)=>`<tr class="${r.rule?'':'warn'}">
-      <td>${r.no}</td><td>${esc(r.name)}</td><td>${esc(r.address)}</td><td style="white-space:nowrap">${esc(r.result)}${r.rule?'':'<br><span style="font-size:10px;color:#92400e">要確認</span>'}</td>
+      <td style="white-space:nowrap">${esc(r.no)}${r.merged?'<br><span style="font-size:10px;color:#8a4b08">🔗まとめ</span>':''}</td><td>${esc(r.name)}</td><td style="white-space:pre-line">${esc(r.address)}</td><td style="white-space:nowrap">${esc(r.result)}${r.rule?'':'<br><span style="font-size:10px;color:#92400e">要確認</span>'}</td>
       <td class="r-date">${esc(r.dates)}</td>
       <td class="r-body" contenteditable="true" data-i="${i}">${esc(r.body)}</td>
     </tr>`).join('')+'</tbody>';
@@ -1862,7 +1988,7 @@ function onReporterInput(el){
 // 書式: 1〜10行目=見出し（D4=説明者）、11行目以降=明細 B:NO. C:氏名 D:住所 E:説明年月日 F:説明結果
 //       G:状態（印刷範囲外） I:連絡先（印刷範囲外）
 const XL_FIRST_ROW=11;
-const XL_STYLE={B:36,C:42,D:42,E:44,F:42,Ftop:45,G:46,H:18,I:34,J:34,K:37};
+const XL_STYLE={B:36,Bwrap:37,C:42,D:42,E:44,F:42,Ftop:45,G:46,H:18,I:34,J:34,K:37};
 function xlEsc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g,'');}
 function xlStr(ref,s,v){
   if(v==null||v==='')return `<c r="${ref}" s="${s}"/>`;
@@ -1910,13 +2036,13 @@ async function buildReportXlsx(){
     if(dates.length===1&&xlSerial(dates[0])!=null)eCell=xlNum('E'+rn,XL_STYLE.E,xlSerial(dates[0]));
     else eCell=xlStr('E'+rn,XL_STYLE.E,dates.map(xlSlash).join('\n'));
     const lines=Math.max(
-      lineCount(r.name,24),lineCount(r.address,24),dates.length,
+      lineCount(r.name,24),lineCount(r.address,24),dates.length,lineCount(r.no,7),
       lineCount(r.body,37),1);
     const ht=Math.max(48.75,Math.ceil(lines*15+12));
     const fStyle=lines>3?XL_STYLE.Ftop:XL_STYLE.F;
     return `<row r="${rn}" spans="1:11" ht="${ht}" customHeight="1" thickBot="1" x14ac:dyDescent="0.2">`+
       xlNum('A'+rn,0,i+1).replace(' s="0"','')+
-      xlNum('B'+rn,XL_STYLE.B,r.no)+
+      (typeof r.no==='number'?xlNum('B'+rn,XL_STYLE.B,r.no):xlStr('B'+rn,XL_STYLE.Bwrap,r.no))+
       xlStr('C'+rn,XL_STYLE.C,r.name)+
       xlStr('D'+rn,XL_STYLE.D,r.address)+
       eCell+
@@ -2102,8 +2228,25 @@ async function fetchZip(zip){
     const data=await res.json();
     if(data.results&&data.results[0]){
       const r=data.results[0];
-      document.getElementById('d-contact-address').value=r.address1+r.address2+r.address3;
-      document.getElementById('zip-status').textContent='✓';
+      const found=r.address1+r.address2+r.address3;
+      const el=document.getElementById('d-contact-address');
+      const st=document.getElementById('zip-status');
+      const cur=el.value.trim();
+      if(!cur){
+        // 住所が空の時だけ自動で入れる
+        el.value=found;st.textContent='✓ 住所を入れました';
+      }else if(cur.replace(/\s/g,'').startsWith(found)){
+        st.textContent='✓';
+      }else{
+        // 既に住所が入っている時は消さずに候補として出す
+        st.innerHTML=`候補：${esc(found)} <button class="mini-btn" type="button" id="zip-apply">置き換える</button><button class="mini-btn" type="button" id="zip-prefix">先頭に付ける</button>`;
+        document.getElementById('zip-apply').onclick=()=>{el.value=found;st.textContent='✓';};
+        document.getElementById('zip-prefix').onclick=()=>{
+          // 「西新宿1-2-3」に「東京都新宿区西新宿」を付ける時、重なる「西新宿」は1回だけにする
+          let i=0; while(i<found.length&&!cur.startsWith(found.slice(i)))i++;
+          el.value=found.slice(0,i)+cur; st.textContent='✓';
+        };
+      }
     }else{
       document.getElementById('zip-status').textContent='未対応';
     }
